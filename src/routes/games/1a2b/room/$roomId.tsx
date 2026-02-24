@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { OneA2BRoomPage } from '@/features/games/1a2b/pages'
+import { OneA2BMultiplayerRoomPage } from '@/features/games/1a2b/room-entry'
 
 export const Route = createFileRoute('/games/1a2b/room/$roomId')({
   component: RoomRoute,
@@ -7,5 +7,5 @@ export const Route = createFileRoute('/games/1a2b/room/$roomId')({
 
 function RoomRoute() {
   const { roomId } = Route.useParams()
-  return <OneA2BRoomPage roomId={roomId} />
+  return <OneA2BMultiplayerRoomPage roomId={roomId} />
 }

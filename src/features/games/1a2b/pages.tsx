@@ -36,6 +36,7 @@ import {
 } from './core'
 import { readPrefs, writePrefs, writeRoomDraft } from './local-prefs'
 import { useMockRoom } from './local-room'
+import { createFirebaseRoom } from './firebase-multiplayer'
 import { getAuthProviderLabel, signInWithGoogle, subscribeToAuthState } from '@/lib/firebase/auth'
 import { getFirebaseConfigErrorMessage, isFirebaseConfigured } from '@/lib/firebase/client'
 import { Badge } from '@/components/ui/badge'
@@ -262,18 +263,33 @@ export function OneA2BHubPage() {
   const authPreview = useFirebaseAuthPreview()
   const [joinInput, setJoinInput] = useState('')
   const [joinError, setJoinError] = useState<string | null>(null)
+  const [creatingRoom, setCreatingRoom] = useState(false)
 
-  const createRoom = () => {
+  const createRoom = async () => {
     const roomId = randomRoomId()
+    const hostName = prefs.playerName.trim() || 'Host'
+
     writeRoomDraft({
       roomId,
-      hostName: prefs.playerName.trim() || 'Host',
+      hostName,
       digitLength: prefs.digitLength,
     })
+
+    if (isFirebaseConfigured()) {
+      try {
+        setCreatingRoom(true)
+        await createFirebaseRoom({ roomId, displayName: hostName, digitLength: prefs.digitLength })
+      } catch (createError) {
+        setJoinError(createError instanceof Error ? createError.message : 'Unable to create room.')
+        setCreatingRoom(false)
+        return
+      }
+    }
 
     startTransition(() => {
       navigate({ to: '/games/1a2b/room/$roomId', params: { roomId } })
     })
+    setCreatingRoom(false)
   }
 
   const joinRoom = () => {
@@ -362,9 +378,9 @@ export function OneA2BHubPage() {
           title="Vs Player"
           description="Create a room link now. In phase 5 this route will be backed by Firebase multiplayer."
           action={
-            <Button onClick={createRoom} className="w-full justify-between rounded-full px-4">
+            <Button onClick={() => void createRoom()} className="w-full justify-between rounded-full px-4" disabled={creatingRoom}>
               Create Room URL
-              <ArrowRightLeft className="size-4" />
+              {creatingRoom ? <Loader2 className="size-4 animate-spin" /> : <ArrowRightLeft className="size-4" />}
             </Button>
           }
           footer="Tip: set your name first so the room opens with the host pre-filled."
@@ -582,7 +598,7 @@ export function OneA2BSoloPage() {
   )
 }
 
-export function OneA2BRoomPage(props: { roomId: string }) {
+export function OneA2BDemoRoomPage(props: { roomId: string }) {
   const navigate = useNavigate()
   const room = useMockRoom(props.roomId)
   const [guessInput, setGuessInput] = useState('')
@@ -983,7 +999,7 @@ function ModeCard(props: {
   )
 }
 
-function DigitLengthSelect(props: {
+export function DigitLengthSelect(props: {
   value: DigitLength
   onValueChange: (digitLength: DigitLength) => void
   disabled?: boolean
@@ -1020,7 +1036,7 @@ function Stat(props: { label: string; value: string; icon?: React.ReactNode }) {
   )
 }
 
-function HistoryTable(props: {
+export function HistoryTable(props: {
   rows: Array<MoveRecord & { id: string }>
 }) {
   return (
@@ -1165,7 +1181,7 @@ function PlayerSeatPanel(props: {
   )
 }
 
-function IntegritySummary(props: { integrity: IntegrityCheckResult }) {
+export function IntegritySummary(props: { integrity: IntegrityCheckResult }) {
   if (props.integrity.status === 'incomplete') {
     return (
       <div className="rounded-xl border border-border/70 bg-card/60 p-3 text-sm text-muted-foreground">

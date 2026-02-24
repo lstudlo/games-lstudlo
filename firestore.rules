@@ -26,7 +26,10 @@ service cloud.firestore {
     match /rooms/{roomId} {
       allow create: if isSignedIn() && request.resource.data.createdByUid == request.auth.uid;
       allow read: if isParticipant(roomId);
-      allow update: if isParticipant(roomId);
+      allow update: if isParticipant(roomId) && (
+        resource.data.status == 'lobby' ||
+        request.resource.data.settings == resource.data.settings
+      );
       allow delete: if false;
 
       match /players/{seat} {
