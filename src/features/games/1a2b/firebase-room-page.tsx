@@ -7,7 +7,7 @@ import {
   Swords,
   Trophy,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -17,7 +17,29 @@ import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useFirebaseRoom } from './firebase-multiplayer'
 import { DigitLengthSelect, HistoryTable, IntegritySummary } from './pages'
-import { formatScore } from './core'
+import { formatScore, scoreGuess, validateDigits } from './core'
+
+function firebaseLocalSecretKey(roomId: string, seat: 'A' | 'B') {
+  return `games-lstudlo:1a2b:firebase-local-secret:${roomId}:${seat}`
+}
+
+function readFirebaseLocalSecret(roomId: string, seat: 'A' | 'B') {
+  if (typeof window === 'undefined') return ''
+  try {
+    return window.localStorage.getItem(firebaseLocalSecretKey(roomId, seat)) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function writeFirebaseLocalSecret(roomId: string, seat: 'A' | 'B', secret: string) {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(firebaseLocalSecretKey(roomId, seat), secret)
+  } catch {
+    // Best-effort cache only.
+  }
+}
 
 export function OneA2BFirebaseRoomPage(props: { roomId: string }) {
   const room = useFirebaseRoom(props.roomId)
@@ -25,11 +47,12 @@ export function OneA2BFirebaseRoomPage(props: { roomId: string }) {
   const [isPlayerNameDirty, setIsPlayerNameDirty] = useState(false)
   const [secretInput, setSecretInput] = useState('')
   const [guessInput, setGuessInput] = useState('')
-  const [resolveBulls, setResolveBulls] = useState('0')
-  const [resolveCows, setResolveCows] = useState('0')
+  const [resolveSecretInput, setResolveSecretInput] = useState('')
   const [revealSecret, setRevealSecret] = useState('')
   const [revealSalt, setRevealSalt] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
+  const [autoResolvingMoveId, setAutoResolvingMoveId] = useState<string | null>(null)
+  const autoResolvePendingMoveRef = useRef<string | null>(null)
   const roomDoc = room.state.room
 
   useEffect(() => {
@@ -49,6 +72,14 @@ export function OneA2BFirebaseRoomPage(props: { roomId: string }) {
   }, [room.viewerSeat])
 
   useEffect(() => {
+    if (!room.viewerSeat) {
+      setResolveSecretInput('')
+      return
+    }
+    setResolveSecretInput(readFirebaseLocalSecret(props.roomId, room.viewerSeat))
+  }, [props.roomId, room.viewerSeat])
+
+  useEffect(() => {
     if (!notice) return
     const timer = window.setTimeout(() => setNotice(null), 2200)
     return () => window.clearTimeout(timer)
@@ -57,10 +88,69 @@ export function OneA2BFirebaseRoomPage(props: { roomId: string }) {
   const viewerPlayer = room.viewerSeat ? room.state.players[room.viewerSeat] : undefined
   const canGuess = Boolean(roomDoc && room.viewerSeat && roomDoc.status === 'active' && roomDoc.currentTurnSeat === room.viewerSeat && !room.pendingMove)
   const canResolve = Boolean(room.pendingMove && room.viewerSeat && room.pendingMove.defenderSeat === room.viewerSeat)
+  const pendingIncomingGuess = room.pendingMove && room.viewerSeat && room.pendingMove.defenderSeat === room.viewerSeat
+    ? room.pendingMove
+    : null
+  const pendingOutgoingGuess = room.pendingMove && room.viewerSeat && room.pendingMove.attackerSeat === room.viewerSeat
+    ? room.pendingMove
+    : null
+  const normalizedResolveSecret = resolveSecretInput.trim()
+  const resolveSecretValidation = roomDoc ? validateDigits(normalizedResolveSecret, roomDoc.settings.digitLength) : null
+  const incomingScorePreview = pendingIncomingGuess && roomDoc && resolveSecretValidation?.ok
+    ? scoreGuess(normalizedResolveSecret, pendingIncomingGuess.guess)
+    : null
 
   const latestResolved = useMemo(() => {
     return [...room.state.moves].reverse().find((move) => move.status === 'resolved') ?? null
   }, [room.state.moves])
+
+  const resolveIncomingGuessFromSecret = async (rawSecret: string) => {
+    if (!roomDoc || !pendingIncomingGuess || !room.viewerSeat) {
+      setNotice('No incoming guess to resolve.')
+      return false
+    }
+
+    const secret = rawSecret.trim()
+    const validation = validateDigits(secret, roomDoc.settings.digitLength)
+    if (!validation.ok) {
+      setNotice(validation.message)
+      return false
+    }
+
+    const score = scoreGuess(secret, pendingIncomingGuess.guess)
+    const result = await room.resolvePendingMove(score.bulls, score.cows)
+    if (!result.ok) {
+      setNotice(result.message)
+      return false
+    }
+
+    writeFirebaseLocalSecret(props.roomId, room.viewerSeat, secret)
+    setResolveSecretInput(secret)
+    setNotice(`Auto-resolved ${formatScore(score)}`)
+    return true
+  }
+
+  useEffect(() => {
+    if (!pendingIncomingGuess) {
+      autoResolvePendingMoveRef.current = null
+      setAutoResolvingMoveId(null)
+      return
+    }
+    if (autoResolvePendingMoveRef.current === pendingIncomingGuess.id) return
+    if (!roomDoc || !resolveSecretValidation?.ok) return
+
+    autoResolvePendingMoveRef.current = pendingIncomingGuess.id
+    setAutoResolvingMoveId(pendingIncomingGuess.id)
+    void resolveIncomingGuessFromSecret(normalizedResolveSecret).then((ok) => {
+      if (!ok) autoResolvePendingMoveRef.current = null
+      setAutoResolvingMoveId((current) => (current === pendingIncomingGuess.id ? null : current))
+    })
+  }, [
+    normalizedResolveSecret,
+    pendingIncomingGuess,
+    resolveSecretValidation,
+    roomDoc,
+  ])
 
   const copyLink = async () => {
     try {
@@ -198,7 +288,12 @@ export function OneA2BFirebaseRoomPage(props: { roomId: string }) {
                     onClick={() => {
                       void room.commitSecret(secretInput).then((result) => {
                         setNotice(result.ok ? 'Secret committed' : result.message)
-                        if (result.ok) setRevealSalt(room.copyableSalt)
+                        if (result.ok && room.viewerSeat) {
+                          const normalized = secretInput.trim()
+                          writeFirebaseLocalSecret(props.roomId, room.viewerSeat, normalized)
+                          setResolveSecretInput(normalized)
+                          setRevealSalt(room.copyableSalt)
+                        }
                       })
                     }}
                   >
@@ -242,10 +337,19 @@ export function OneA2BFirebaseRoomPage(props: { roomId: string }) {
 
           <Card className="border-border/70 bg-card/75">
             <CardHeader>
-              <CardTitle className="text-lg">Turn Actions</CardTitle>
-              <CardDescription>Alternating turns: attacker submits a guess, defender records A/B.</CardDescription>
+              <CardTitle className="text-lg">Your Guessing</CardTitle>
+              <CardDescription>
+                Outgoing guess input only. Incoming guesses from the other player are handled in a separate card.
+              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant={canGuess ? 'secondary' : 'outline'}>
+                  {canGuess ? 'Your turn to guess' : 'Not your attack turn'}
+                </Badge>
+                {viewerPlayer ? <Badge variant="outline">Viewing as {viewerPlayer.displayName || `Seat ${room.viewerSeat}`}</Badge> : null}
+              </div>
+
               <div className="grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
                 <div className="grid gap-2">
                   <Label htmlFor="firebase-guess">Guess</Label>
@@ -264,25 +368,13 @@ export function OneA2BFirebaseRoomPage(props: { roomId: string }) {
                 </Button>
               </div>
 
-              {room.pendingMove ? (
-                <div className="rounded-2xl border border-border/70 bg-background/70 p-4 space-y-3">
+              {pendingOutgoingGuess ? (
+                <div className="rounded-2xl border border-border/70 bg-background/70 p-4 space-y-2">
                   <p className="text-sm">
-                    Pending: Seat {room.pendingMove.attackerSeat} guessed{' '}
-                    <span className="tracking-[0.2em] tabular-nums font-medium">{room.pendingMove.guess}</span>
+                    Your pending guess #{pendingOutgoingGuess.turnIndex}:{' '}
+                    <span className="tracking-[0.2em] tabular-nums font-medium">{pendingOutgoingGuess.guess}</span>
                   </p>
-                  <div className="grid gap-3 sm:grid-cols-[auto_auto_auto] sm:items-end">
-                    <div className="grid gap-2">
-                      <Label htmlFor="resolve-bulls">A</Label>
-                      <Input id="resolve-bulls" type="number" min={0} max={roomDoc.settings.digitLength} value={resolveBulls} onChange={(e) => setResolveBulls(e.target.value)} disabled={!canResolve} className="w-20" />
-                    </div>
-                    <div className="grid gap-2">
-                      <Label htmlFor="resolve-cows">B</Label>
-                      <Input id="resolve-cows" type="number" min={0} max={roomDoc.settings.digitLength} value={resolveCows} onChange={(e) => setResolveCows(e.target.value)} disabled={!canResolve} className="w-20" />
-                    </div>
-                    <Button disabled={!canResolve} onClick={() => void room.resolvePendingMove(Number(resolveBulls), Number(resolveCows)).then((result) => setNotice(result.ok ? 'Move resolved' : result.message))}>
-                      Resolve
-                    </Button>
-                  </div>
+                  <Badge variant="outline">Waiting for Seat {pendingOutgoingGuess.defenderSeat} to resolve</Badge>
                 </div>
               ) : null}
 
@@ -322,12 +414,85 @@ export function OneA2BFirebaseRoomPage(props: { roomId: string }) {
               </>
             ) : null}
           </Card>
+
+          <Card className="border-border/70 bg-card/75">
+            <CardHeader>
+              <CardTitle className="text-lg">Guessed By Other</CardTitle>
+              <CardDescription>
+                Incoming guesses are separated here. The defender result is computed automatically from your secret on this device.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {pendingIncomingGuess ? (
+                <div className="space-y-3 rounded-2xl border border-border/70 bg-background/70 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm">
+                      Seat {pendingIncomingGuess.attackerSeat} guessed{' '}
+                      <span className="tracking-[0.2em] tabular-nums font-medium">{pendingIncomingGuess.guess}</span>
+                    </p>
+                    <Badge variant="secondary">Incoming guess</Badge>
+                  </div>
+
+                  {incomingScorePreview ? (
+                    <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/70 p-3 text-sm text-emerald-950">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          Computed result: <span className="font-medium tabular-nums">{formatScore(incomingScorePreview)}</span>
+                        </span>
+                        <Badge variant={autoResolvingMoveId === pendingIncomingGuess.id ? 'secondary' : 'outline'}>
+                          {autoResolvingMoveId === pendingIncomingGuess.id ? 'Auto-resolving...' : 'Ready to auto-resolve'}
+                        </Badge>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 rounded-xl border border-amber-300/70 bg-amber-50/80 p-3">
+                      <p className="text-sm text-amber-950">
+                        This device does not have your committed secret cached yet. Enter your committed secret once and the system will compute A/B automatically.
+                      </p>
+                      <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+                        <div className="grid gap-2">
+                          <Label htmlFor="resolve-secret">Your secret</Label>
+                          <Input
+                            id="resolve-secret"
+                            type="password"
+                            inputMode="numeric"
+                            value={resolveSecretInput}
+                            onChange={(event) => setResolveSecretInput(event.target.value.replace(/\D/g, '').slice(0, roomDoc.settings.digitLength))}
+                            placeholder={`${roomDoc.settings.digitLength} digits`}
+                            disabled={!canResolve}
+                          />
+                        </div>
+                        <Button
+                          disabled={!canResolve}
+                          onClick={() => {
+                            if (autoResolvePendingMoveRef.current === pendingIncomingGuess.id) return
+                            autoResolvePendingMoveRef.current = pendingIncomingGuess.id
+                            setAutoResolvingMoveId(pendingIncomingGuess.id)
+                            void resolveIncomingGuessFromSecret(resolveSecretInput).then((ok) => {
+                              if (!ok) autoResolvePendingMoveRef.current = null
+                              setAutoResolvingMoveId((current) => (current === pendingIncomingGuess.id ? null : current))
+                            })
+                          }}
+                        >
+                          Resolve from secret
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                  No incoming guess is waiting for your response.
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </div>
 
         <Card className="border-border/70 bg-card/75">
           <CardHeader>
             <CardTitle className="text-lg">Guess History</CardTitle>
-            <CardDescription>Shared room timeline, synced from Firestore.</CardDescription>
+            <CardDescription>Shared room timeline, synced from Firestore and labeled from your perspective.</CardDescription>
           </CardHeader>
           <CardContent>
             {room.state.moves.length === 0 ? (
@@ -335,7 +500,7 @@ export function OneA2BFirebaseRoomPage(props: { roomId: string }) {
                 No moves yet.
               </div>
             ) : (
-              <HistoryTable rows={[...room.state.moves].reverse()} />
+              <HistoryTable rows={[...room.state.moves].reverse()} viewerSeat={room.viewerSeat ?? undefined} />
             )}
           </CardContent>
           {viewerPlayer ? (
@@ -354,12 +519,6 @@ export function OneA2BFirebaseRoomPage(props: { roomId: string }) {
       {notice ? (
         <div className="fixed right-4 bottom-4 z-40 rounded-full border border-border bg-background/95 px-4 py-2 text-sm shadow-lg backdrop-blur">
           {notice}
-        </div>
-      ) : null}
-
-      {room.pendingMove && room.viewerSeat && room.pendingMove.defenderSeat !== room.viewerSeat ? (
-        <div className="rounded-2xl border border-border/70 bg-card/70 p-3 text-sm text-muted-foreground">
-          Waiting for Seat {room.pendingMove.defenderSeat} to resolve the current guess.
         </div>
       ) : null}
 

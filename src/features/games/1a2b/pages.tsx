@@ -602,12 +602,12 @@ export function OneA2BDemoRoomPage(props: { roomId: string }) {
   const navigate = useNavigate()
   const room = useMockRoom(props.roomId)
   const [guessInput, setGuessInput] = useState('')
-  const [resolution, setResolution] = useState({ bulls: '0', cows: '0' })
   const [secrets, setSecrets] = useState<Record<PlayerSeat, { secret: string; salt: string }>>({
     A: { secret: '', salt: '' },
     B: { secret: '', salt: '' },
   })
   const [toast, setToast] = useState<string | null>(null)
+  const autoResolvedPendingMoveRef = useRef<string | null>(null)
   const roomData = room.state.room
   const playerA = room.state.players.A
   const playerB = room.state.players.B
@@ -621,7 +621,6 @@ export function OneA2BDemoRoomPage(props: { roomId: string }) {
 
   useEffect(() => {
     setGuessInput('')
-    setResolution({ bulls: '0', cows: '0' })
   }, [room.pendingMove?.id, roomData?.status])
 
   useEffect(() => {
@@ -636,6 +635,30 @@ export function OneA2BDemoRoomPage(props: { roomId: string }) {
       }
     }
   }, [room.viewerSeat, room.state.secrets, secrets])
+
+  useEffect(() => {
+    const activeRoom = room.state.room
+    const pendingMove = room.pendingMove
+    if (!activeRoom || activeRoom.status !== 'active' || !pendingMove || pendingMove.defenderSeat !== room.viewerSeat) {
+      autoResolvedPendingMoveRef.current = null
+      return
+    }
+    if (autoResolvedPendingMoveRef.current === pendingMove.id) return
+
+    const secret = secrets[room.viewerSeat].secret.trim()
+    const validation = validateDigits(secret, activeRoom.settings.digitLength)
+    if (!validation.ok) return
+
+    autoResolvedPendingMoveRef.current = pendingMove.id
+    const score = scoreGuess(secret, pendingMove.guess)
+    const result = room.resolvePendingMove(room.viewerSeat, score.bulls, score.cows)
+    if (!result.ok) {
+      autoResolvedPendingMoveRef.current = null
+      setToast(result.message)
+      return
+    }
+    setToast(`Auto-resolved ${formatScore(score)}`)
+  }, [room.pendingMove, room.resolvePendingMove, room.state.room, room.viewerSeat, secrets])
 
   const handleCopy = async () => {
     if (!shareUrl) return
@@ -656,16 +679,6 @@ export function OneA2BDemoRoomPage(props: { roomId: string }) {
     setGuessInput('')
   }
 
-  const submitResolution = () => {
-    const bulls = Number(resolution.bulls)
-    const cows = Number(resolution.cows)
-    const result = room.resolvePendingMove(room.viewerSeat, bulls, cows)
-    if (!result.ok) {
-      setToast(result.message)
-      return
-    }
-  }
-
   if (room.loading || !roomData) {
     return (
       <section className="space-y-4">
@@ -683,6 +696,15 @@ export function OneA2BDemoRoomPage(props: { roomId: string }) {
   const viewerPlayer = room.state.players[room.viewerSeat]
   const pendingForViewerToResolve = room.pendingMove && room.pendingMove.defenderSeat === room.viewerSeat
   const viewerCanGuess = roomData.status === 'active' && roomData.currentTurnSeat === room.viewerSeat && !room.pendingMove
+  const pendingIncomingGuess = pendingForViewerToResolve ? room.pendingMove : null
+  const pendingOutgoingGuess = room.pendingMove && room.pendingMove.attackerSeat === room.viewerSeat ? room.pendingMove : null
+  const viewerSecretDraft = secrets[room.viewerSeat].secret.trim()
+  const viewerSecretValidation = roomData.status === 'active'
+    ? validateDigits(viewerSecretDraft, digitLength)
+    : null
+  const previewIncomingScore = pendingIncomingGuess && viewerSecretValidation?.ok
+    ? scoreGuess(viewerSecretDraft, pendingIncomingGuess.guess)
+    : null
 
   return (
     <section className="space-y-5">
@@ -834,82 +856,8 @@ export function OneA2BDemoRoomPage(props: { roomId: string }) {
               ) : null}
 
               {roomData.status === 'active' ? (
-                <div className="space-y-4 rounded-2xl border border-border/70 bg-background/70 p-4">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant={viewerCanGuess ? 'secondary' : 'outline'}>
-                      {viewerCanGuess ? 'Your turn to guess' : 'Waiting / resolving'}
-                    </Badge>
-                    {viewerPlayer ? <span className="text-xs text-muted-foreground">Viewing as {viewerPlayer.displayName || `Seat ${room.viewerSeat}`}</span> : null}
-                  </div>
-
-                  <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
-                    <div className="grid gap-2">
-                      <Label htmlFor="room-guess">Guess ({digitLength} digits)</Label>
-                      <Input
-                        id="room-guess"
-                        value={guessInput}
-                        onChange={(event) => setGuessInput(event.target.value.replace(/\D/g, '').slice(0, digitLength))}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
-                            event.preventDefault()
-                            submitGuess()
-                          }
-                        }}
-                        inputMode="numeric"
-                        disabled={!viewerCanGuess}
-                        className="h-11 rounded-xl tracking-[0.25em] tabular-nums"
-                        placeholder={'•'.repeat(digitLength)}
-                      />
-                    </div>
-                    <Button onClick={submitGuess} disabled={!viewerCanGuess} className="h-11 rounded-xl px-5">
-                      Submit guess
-                    </Button>
-                  </div>
-
-                  {room.pendingMove ? (
-                    <div className="space-y-3 rounded-xl border border-border/70 bg-card/70 p-4 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-sm font-medium">
-                          Pending Move #{room.pendingMove.turnIndex}: Seat {room.pendingMove.attackerSeat} guessed{' '}
-                          <span className="tracking-[0.2em] tabular-nums">{room.pendingMove.guess}</span>
-                        </p>
-                        <Badge variant={pendingForViewerToResolve ? 'secondary' : 'outline'}>
-                          {pendingForViewerToResolve ? 'Defender resolve now' : `Seat ${room.pendingMove.defenderSeat} resolves`}
-                        </Badge>
-                      </div>
-                      <div className="grid gap-3 sm:grid-cols-[auto_auto_auto] sm:items-end">
-                        <div className="grid gap-2">
-                          <Label htmlFor="bulls">A (bulls)</Label>
-                          <Input
-                            id="bulls"
-                            type="number"
-                            min={0}
-                            max={digitLength}
-                            value={resolution.bulls}
-                            disabled={!pendingForViewerToResolve}
-                            onChange={(event) => setResolution((previous) => ({ ...previous, bulls: event.target.value }))}
-                            className="w-24"
-                          />
-                        </div>
-                        <div className="grid gap-2">
-                          <Label htmlFor="cows">B (cows)</Label>
-                          <Input
-                            id="cows"
-                            type="number"
-                            min={0}
-                            max={digitLength}
-                            value={resolution.cows}
-                            disabled={!pendingForViewerToResolve}
-                            onChange={(event) => setResolution((previous) => ({ ...previous, cows: event.target.value }))}
-                            className="w-24"
-                          />
-                        </div>
-                        <Button onClick={submitResolution} disabled={!pendingForViewerToResolve} className="rounded-full">
-                          Resolve
-                        </Button>
-                      </div>
-                    </div>
-                  ) : null}
+                <div className="rounded-2xl border border-border/70 bg-background/70 p-4 text-sm text-muted-foreground">
+                  Guessing and incoming guesses are shown in separate cards below for clearer turn flow.
                 </div>
               ) : null}
 
@@ -933,6 +881,99 @@ export function OneA2BDemoRoomPage(props: { roomId: string }) {
               ) : null}
             </CardContent>
           </Card>
+
+          {roomData.status === 'active' ? (
+            <Card className="border-border/70 bg-card/75">
+              <CardHeader>
+                <CardTitle className="text-lg">Your Guessing</CardTitle>
+                <CardDescription>
+                  Only your outgoing guess action lives here. Incoming guesses are separated into the next card.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={viewerCanGuess ? 'secondary' : 'outline'}>
+                    {viewerCanGuess ? 'Your turn to guess' : 'Not your attack turn'}
+                  </Badge>
+                  {viewerPlayer ? <span className="text-xs text-muted-foreground">Viewing as {viewerPlayer.displayName || `Seat ${room.viewerSeat}`}</span> : null}
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+                  <div className="grid gap-2">
+                    <Label htmlFor="room-guess">Guess ({digitLength} digits)</Label>
+                    <Input
+                      id="room-guess"
+                      value={guessInput}
+                      onChange={(event) => setGuessInput(event.target.value.replace(/\D/g, '').slice(0, digitLength))}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault()
+                          submitGuess()
+                        }
+                      }}
+                      inputMode="numeric"
+                      disabled={!viewerCanGuess}
+                      className="h-11 rounded-xl tracking-[0.25em] tabular-nums"
+                      placeholder={'•'.repeat(digitLength)}
+                    />
+                  </div>
+                  <Button onClick={submitGuess} disabled={!viewerCanGuess} className="h-11 rounded-xl px-5">
+                    Submit guess
+                  </Button>
+                </div>
+
+                {pendingOutgoingGuess ? (
+                  <div className="rounded-xl border border-border/70 bg-background/60 p-3 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        Your guess #{pendingOutgoingGuess.turnIndex}:{' '}
+                        <span className="font-medium tracking-[0.2em] tabular-nums">{pendingOutgoingGuess.guess}</span>
+                      </span>
+                      <Badge variant="outline">Waiting for Seat {pendingOutgoingGuess.defenderSeat}</Badge>
+                    </div>
+                  </div>
+                ) : null}
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {roomData.status === 'active' ? (
+            <Card className="border-border/70 bg-card/75">
+              <CardHeader>
+                <CardTitle className="text-lg">Guessed By Other</CardTitle>
+                <CardDescription>
+                  Defender view for incoming guesses. A/B is auto-calculated from your committed secret on this device.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {pendingIncomingGuess ? (
+                  <div className="space-y-3 rounded-xl border border-border/70 bg-background/70 p-4 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-sm font-medium">
+                        Seat {pendingIncomingGuess.attackerSeat} guessed{' '}
+                        <span className="tracking-[0.2em] tabular-nums">{pendingIncomingGuess.guess}</span>
+                      </p>
+                      <Badge variant="secondary">Incoming guess</Badge>
+                    </div>
+
+                    {previewIncomingScore ? (
+                      <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/60 p-3 text-sm text-emerald-900">
+                        Auto-resolving with your secret: <span className="font-medium tabular-nums">{formatScore(previewIncomingScore)}</span>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-amber-300/70 bg-amber-50/70 p-3 text-sm text-amber-950">
+                        Enter your secret in your seat panel to let the system auto-resolve this incoming guess.
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded-2xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                    No incoming guess is waiting for your response.
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          ) : null}
         </div>
 
         <div className="space-y-4">
@@ -947,7 +988,10 @@ export function OneA2BDemoRoomPage(props: { roomId: string }) {
                   No moves yet. Start a game and submit the first guess.
                 </div>
               ) : (
-                <HistoryTable rows={[...room.state.moves].reverse() as Array<MoveRecord & { id: string }>} />
+                <HistoryTable
+                  rows={[...room.state.moves].reverse() as Array<MoveRecord & { id: string }>}
+                  viewerSeat={room.viewerSeat}
+                />
               )}
             </CardContent>
           </Card>
@@ -1038,10 +1082,11 @@ function Stat(props: { label: string; value: string; icon?: React.ReactNode }) {
 
 export function HistoryTable(props: {
   rows: Array<MoveRecord & { id: string }>
+  viewerSeat?: PlayerSeat
 }) {
   return (
     <div className="overflow-hidden rounded-2xl border border-border/70">
-      <div className="grid grid-cols-[72px_1fr_100px_88px] border-b bg-muted/40 px-3 py-2 text-xs tracking-[0.12em] uppercase text-muted-foreground">
+      <div className="grid grid-cols-[72px_1fr_148px_88px] border-b bg-muted/40 px-3 py-2 text-xs tracking-[0.12em] uppercase text-muted-foreground">
         <div>Turn</div>
         <div>Guess</div>
         <div>Seat</div>
@@ -1054,16 +1099,30 @@ export function HistoryTable(props: {
           return (
             <div
               key={row.id}
-              className="grid grid-cols-[72px_1fr_100px_88px] items-center border-b border-border/60 px-3 py-2 text-sm last:border-b-0 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1"
+              className={cn(
+                'grid grid-cols-[72px_1fr_148px_88px] items-center border-b border-border/60 px-3 py-2 text-sm last:border-b-0 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1',
+                props.viewerSeat && row.attackerSeat === props.viewerSeat ? 'bg-emerald-500/[0.02]' : null,
+                props.viewerSeat && row.attackerSeat !== props.viewerSeat ? 'bg-amber-500/[0.02]' : null,
+              )}
               style={{ animationDelay: `${Math.min(index * 35, 180)}ms` }}
             >
               <div className="tabular-nums text-muted-foreground">#{row.turnIndex}</div>
               <div className="font-medium tracking-[0.24em] tabular-nums">{row.guess}</div>
               <div>
                 {'attackerSeat' in row ? (
-                  <Badge variant="outline" className="rounded-full text-[11px]">
-                    {row.attackerSeat} → {row.defenderSeat}
-                  </Badge>
+                  <div className="space-y-1">
+                    <Badge
+                      variant={props.viewerSeat && row.attackerSeat === props.viewerSeat ? 'secondary' : 'outline'}
+                      className="rounded-full text-[11px]"
+                    >
+                      {props.viewerSeat ? (row.attackerSeat === props.viewerSeat ? 'Your guess' : 'Other guess') : `${row.attackerSeat} -> ${row.defenderSeat}`}
+                    </Badge>
+                    {props.viewerSeat ? (
+                      <div className="text-[11px] text-muted-foreground">
+                        {row.attackerSeat}{' -> '}{row.defenderSeat}
+                      </div>
+                    ) : null}
+                  </div>
                 ) : (
                   <Badge variant="outline" className="rounded-full text-[11px]">Solo</Badge>
                 )}
