@@ -1,4 +1,5 @@
 import { Link, Outlet, createRootRoute } from '@tanstack/react-router'
+import { TooltipProvider } from '@/components/ui/tooltip'
 
 export const Route = createRootRoute({
   component: RootLayout,
@@ -6,40 +7,27 @@ export const Route = createRootRoute({
 
 function RootLayout() {
   return (
-    <div style={{ minHeight: '100vh' }}>
-      <header
-        style={{
-          position: 'sticky',
-          top: 0,
-          zIndex: 10,
-          backdropFilter: 'blur(10px)',
-          background: 'rgba(247, 246, 243, 0.75)',
-          borderBottom: '1px solid rgba(17,24,39,0.08)',
-        }}
-      >
-        <nav
-          style={{
-            maxWidth: 1080,
-            margin: '0 auto',
-            padding: '0.9rem 1rem',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '1rem',
-          }}
-        >
-          <Link to="/" style={{ textDecoration: 'none', fontWeight: 700, letterSpacing: '0.04em' }}>
-            GAME STUDIO
-          </Link>
-          <div style={{ display: 'flex', gap: '0.75rem', fontSize: '0.95rem' }}>
-            <Link to="/">Home</Link>
-            <Link to="/games/1a2b">1A2B</Link>
-          </div>
-        </nav>
-      </header>
-      <main style={{ maxWidth: 1080, margin: '0 auto', padding: '1.5rem 1rem 3rem' }}>
-        <Outlet />
-      </main>
-    </div>
+    <TooltipProvider>
+      <div className="min-h-screen bg-background text-foreground">
+        <header className="sticky top-0 z-10 border-b border-border/80 bg-background/85 backdrop-blur">
+          <nav className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-4 py-4">
+            <Link to="/" className="tracking-[0.14em] font-semibold no-underline">
+              GAME STUDIO
+            </Link>
+            <div className="flex items-center gap-3 text-sm text-muted-foreground">
+              <Link to="/" className="transition-colors hover:text-foreground">
+                Home
+              </Link>
+              <Link to="/games/1a2b" className="transition-colors hover:text-foreground">
+                1A2B
+              </Link>
+            </div>
+          </nav>
+        </header>
+        <main className="mx-auto w-full max-w-6xl px-4 py-6 md:py-8">
+          <Outlet />
+        </main>
+      </div>
+    </TooltipProvider>
   )
 }
