@@ -22,6 +22,7 @@ import { formatScore } from './core'
 export function OneA2BFirebaseRoomPage(props: { roomId: string }) {
   const room = useFirebaseRoom(props.roomId)
   const [playerName, setPlayerName] = useState('')
+  const [isPlayerNameDirty, setIsPlayerNameDirty] = useState(false)
   const [secretInput, setSecretInput] = useState('')
   const [guessInput, setGuessInput] = useState('')
   const [resolveBulls, setResolveBulls] = useState('0')
@@ -34,14 +35,18 @@ export function OneA2BFirebaseRoomPage(props: { roomId: string }) {
   useEffect(() => {
     if (!room.viewerSeat) return
     const player = room.state.players[room.viewerSeat]
-    if (player?.displayName && player.displayName !== playerName) {
+    if (!isPlayerNameDirty && player?.displayName && player.displayName !== playerName) {
       setPlayerName(player.displayName)
     }
     const salt = room.state.secrets[room.viewerSeat]?.salt
     if (salt && !revealSalt) {
       setRevealSalt(salt)
     }
-  }, [playerName, revealSalt, room.state.players, room.state.secrets, room.viewerSeat])
+  }, [isPlayerNameDirty, playerName, revealSalt, room.state.players, room.state.secrets, room.viewerSeat])
+
+  useEffect(() => {
+    setIsPlayerNameDirty(false)
+  }, [room.viewerSeat])
 
   useEffect(() => {
     if (!notice) return
@@ -139,13 +144,19 @@ export function OneA2BFirebaseRoomPage(props: { roomId: string }) {
                     <Input
                       id="firebase-player-name"
                       value={playerName}
-                      onChange={(event) => setPlayerName(event.target.value.slice(0, 20))}
+                      onChange={(event) => {
+                        setIsPlayerNameDirty(true)
+                        setPlayerName(event.target.value.slice(0, 20))
+                      }}
                       placeholder="Your name"
                     />
                     <Button
                       variant="outline"
                       onClick={() => {
-                        void room.setPlayerName(playerName).then(() => setNotice('Name updated')).catch((error) => {
+                        void room.setPlayerName(playerName).then(() => {
+                          setIsPlayerNameDirty(false)
+                          setNotice('Name updated')
+                        }).catch((error) => {
                           setNotice(error instanceof Error ? error.message : 'Failed to update name')
                         })
                       }}
@@ -203,7 +214,7 @@ export function OneA2BFirebaseRoomPage(props: { roomId: string }) {
                     </div>
                     <div className="mt-1 flex flex-wrap gap-1 text-xs">
                       <Badge variant="outline">{room.state.players.A?.isConnected ? 'online' : 'away'}</Badge>
-                      {room.state.secrets.A?.commitHash ? <Badge variant="outline">committed</Badge> : null}
+                      {room.state.players.A?.secretCommittedAt ? <Badge variant="outline">committed</Badge> : null}
                       {room.state.secrets.A?.revealedSecret ? <Badge variant="secondary">revealed</Badge> : null}
                     </div>
                   </div>
@@ -214,7 +225,7 @@ export function OneA2BFirebaseRoomPage(props: { roomId: string }) {
                     </div>
                     <div className="mt-1 flex flex-wrap gap-1 text-xs">
                       <Badge variant="outline">{room.state.players.B?.isConnected ? 'online' : 'away'}</Badge>
-                      {room.state.secrets.B?.commitHash ? <Badge variant="outline">committed</Badge> : null}
+                      {room.state.players.B?.secretCommittedAt ? <Badge variant="outline">committed</Badge> : null}
                       {room.state.secrets.B?.revealedSecret ? <Badge variant="secondary">revealed</Badge> : null}
                     </div>
                   </div>

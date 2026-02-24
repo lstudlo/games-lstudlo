@@ -9,6 +9,10 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/rooms/$(roomId));
     }
 
+    function roomExists(roomId) {
+      return exists(/databases/$(database)/documents/rooms/$(roomId));
+    }
+
     function isParticipant(roomId) {
       return isSignedIn() && (
         exists(/databases/$(database)/documents/rooms/$(roomId)/players/A) &&
@@ -19,21 +23,29 @@ service cloud.firestore {
     }
 
     function roomIsLobby(roomId) {
-      return exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+      return roomExists(roomId) &&
         roomDoc(roomId).data.status == 'lobby';
     }
 
     match /rooms/{roomId} {
       allow create: if isSignedIn() && request.resource.data.createdByUid == request.auth.uid;
-      allow read: if isParticipant(roomId);
-      allow update: if isParticipant(roomId) && (
+      allow get: if isSignedIn() && (!roomExists(roomId) || roomIsLobby(roomId) || isParticipant(roomId));
+      allow list: if false;
+      allow update: if (
+        isParticipant(roomId) ||
+        (
+          isSignedIn() &&
+          roomIsLobby(roomId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['updatedAt', 'lastActivityAt'])
+        )
+      ) && (
         resource.data.status == 'lobby' ||
         request.resource.data.settings == resource.data.settings
       );
       allow delete: if false;
 
       match /players/{seat} {
-        allow read: if isParticipant(roomId);
+        allow get, list: if isSignedIn() && (roomIsLobby(roomId) || isParticipant(roomId));
         allow create, update: if isSignedIn() &&
           seat in ['A', 'B'] &&
           request.resource.data.uid == request.auth.uid;
@@ -41,10 +53,19 @@ service cloud.firestore {
       }
 
       match /secrets/{seat} {
-        allow read, write: if isSignedIn() && seat in ['A', 'B'] &&
+        allow get: if isSignedIn() && seat in ['A', 'B'] && isParticipant(roomId) && (
+          (
+            exists(/databases/$(database)/documents/rooms/$(roomId)/players/$(seat)) &&
+            get(/databases/$(database)/documents/rooms/$(roomId)/players/$(seat)).data.uid == request.auth.uid
+          ) ||
+          (roomExists(roomId) && roomDoc(roomId).data.status == 'finished')
+        );
+        allow list: if false;
+        allow create, update: if isSignedIn() && seat in ['A', 'B'] &&
           isParticipant(roomId) &&
           exists(/databases/$(database)/documents/rooms/$(roomId)/players/$(seat)) &&
           get(/databases/$(database)/documents/rooms/$(roomId)/players/$(seat)).data.uid == request.auth.uid;
+        allow delete: if false;
       }
 
       match /moves/{moveId} {

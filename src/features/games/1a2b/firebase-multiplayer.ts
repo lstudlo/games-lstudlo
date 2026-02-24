@@ -1,4 +1,5 @@
 import {
+  onSnapshot as onDocSnapshot,
   deleteField,
   getDocs,
   onSnapshot,
@@ -227,54 +228,75 @@ export function useFirebaseRoom(roomId: string): FirebaseRoomHookState {
 
   useEffect(() => {
     let alive = true
+    let unsubRoom: () => void = () => {}
+    let unsubPlayers: () => void = () => {}
+    let unsubOwnSecret: () => void = () => {}
+    let unsubMoves: () => void = () => {}
+
     setLoading(true)
     setError(null)
     setState(emptyRoomState(roomId))
 
     void (async () => {
       await refreshSeat()
-      if (alive) setLoading(false)
+      if (!alive || !seatRef.current) {
+        if (alive) setLoading(false)
+        return
+      }
+
+      unsubRoom = onSnapshot(
+        roomDocRef(roomId),
+        (snapshot) => {
+          if (!alive) return
+          setState((previous) => ({
+            ...previous,
+            room: snapshot.exists() ? (snapshot.data() as RoomState['room']) : null,
+          }))
+          setLoading(false)
+        },
+        (snapshotError) => {
+          if (!alive) return
+          setError(snapshotError.message)
+          setLoading(false)
+        },
+      )
+
+      unsubPlayers = onSnapshot(roomPlayersCollectionRef(roomId), (snapshot) => {
+        if (!alive) return
+        const players: RoomState['players'] = {}
+        snapshot.forEach((document) => {
+          players[document.id as PlayerSeat] = document.data() as RoomPlayerData
+        })
+        setState((previous) => ({ ...previous, players }))
+      })
+
+      const ownSeat = seatRef.current
+      unsubOwnSecret = onDocSnapshot(
+        roomSecretDocRef(roomId, ownSeat),
+        (snapshot) => {
+          if (!alive) return
+          setState((previous) => {
+            const nextSecrets = { ...previous.secrets }
+            if (snapshot.exists()) {
+              nextSecrets[ownSeat] = snapshot.data() as RoomSecretData
+            } else {
+              delete nextSecrets[ownSeat]
+            }
+            return { ...previous, secrets: nextSecrets }
+          })
+        },
+        () => {
+          // Own secret doc may not exist yet; no-op until the player commits.
+        },
+      )
+
+      unsubMoves = onSnapshot(roomMovesOrderedQuery(roomId), (snapshot) => {
+        if (!alive) return
+        const moves = snapshot.docs.map((document) => ({ id: document.id, ...(document.data() as MoveRecord) }))
+        setState((previous) => ({ ...previous, moves }))
+      })
+
     })()
-
-    const unsubRoom = onSnapshot(
-      roomDocRef(roomId),
-      (snapshot) => {
-        if (!alive) return
-        setState((previous) => ({
-          ...previous,
-          room: snapshot.exists() ? (snapshot.data() as RoomState['room']) : null,
-        }))
-      },
-      (snapshotError) => {
-        if (!alive) return
-        setError(snapshotError.message)
-        setLoading(false)
-      },
-    )
-
-    const unsubPlayers = onSnapshot(roomPlayersCollectionRef(roomId), (snapshot) => {
-      if (!alive) return
-      const players: RoomState['players'] = {}
-      snapshot.forEach((document) => {
-        players[document.id as PlayerSeat] = document.data() as RoomPlayerData
-      })
-      setState((previous) => ({ ...previous, players }))
-    })
-
-    const unsubSecrets = onSnapshot(roomSecretsCollectionRef(roomId), (snapshot) => {
-      if (!alive) return
-      const secrets: RoomState['secrets'] = {}
-      snapshot.forEach((document) => {
-        secrets[document.id as PlayerSeat] = document.data() as RoomSecretData
-      })
-      setState((previous) => ({ ...previous, secrets }))
-    })
-
-    const unsubMoves = onSnapshot(roomMovesOrderedQuery(roomId), (snapshot) => {
-      if (!alive) return
-      const moves = snapshot.docs.map((document) => ({ id: document.id, ...(document.data() as MoveRecord) }))
-      setState((previous) => ({ ...previous, moves }))
-    })
 
     const heartbeat = window.setInterval(() => {
       const seat = seatRef.current
@@ -297,10 +319,46 @@ export function useFirebaseRoom(roomId: string): FirebaseRoomHookState {
       }
       unsubRoom()
       unsubPlayers()
-      unsubSecrets()
+      unsubOwnSecret()
       unsubMoves()
     }
   }, [roomId])
+
+  useEffect(() => {
+    if (!viewerSeat) return
+
+    const opponentSeat: PlayerSeat = viewerSeat === 'A' ? 'B' : 'A'
+
+    if (state.room?.status !== 'finished') {
+      setState((previous) => {
+        if (!previous.secrets[opponentSeat]) return previous
+        const nextSecrets = { ...previous.secrets }
+        delete nextSecrets[opponentSeat]
+        return { ...previous, secrets: nextSecrets }
+      })
+      return
+    }
+
+    const unsubscribe = onDocSnapshot(
+      roomSecretDocRef(roomId, opponentSeat),
+      (snapshot) => {
+        setState((previous) => {
+          const nextSecrets = { ...previous.secrets }
+          if (snapshot.exists()) {
+            nextSecrets[opponentSeat] = snapshot.data() as RoomSecretData
+          } else {
+            delete nextSecrets[opponentSeat]
+          }
+          return { ...previous, secrets: nextSecrets }
+        })
+      },
+      (snapshotError) => {
+        setError(snapshotError.message)
+      },
+    )
+
+    return () => unsubscribe()
+  }, [roomId, state.room?.status, viewerSeat])
 
   const currentRematchVersion = state.room?.rematchVersion
   const movesForCurrentGame = useMemo(
@@ -369,18 +427,20 @@ export function useFirebaseRoom(roomId: string): FirebaseRoomHookState {
   const startGame = async () => {
     try {
       await runTransaction(roomDocRef(roomId).firestore, async (transaction) => {
-        const [roomSnap, aSnap, bSnap, aSecret, bSecret] = await Promise.all([
+        const [roomSnap, aSnap, bSnap] = await Promise.all([
           transaction.get(roomDocRef(roomId)),
           transaction.get(roomPlayerDocRef(roomId, 'A')),
           transaction.get(roomPlayerDocRef(roomId, 'B')),
-          transaction.get(roomSecretDocRef(roomId, 'A')),
-          transaction.get(roomSecretDocRef(roomId, 'B')),
         ])
         if (!roomSnap.exists()) throw new Error('Room not found.')
         const room = roomSnap.data() as { status?: string; hostSeat?: PlayerSeat }
         if (room.status !== 'lobby') throw new Error('Room is not in lobby state.')
         if (!aSnap.exists() || !bSnap.exists()) throw new Error('Two players are required.')
-        if (!aSecret.exists() || !bSecret.exists()) throw new Error('Both players must commit secrets first.')
+        const aPlayer = aSnap.data() as { secretCommittedAt?: unknown }
+        const bPlayer = bSnap.data() as { secretCommittedAt?: unknown }
+        if (!aPlayer.secretCommittedAt || !bPlayer.secretCommittedAt) {
+          throw new Error('Both players must commit secrets first.')
+        }
 
         transaction.update(roomDocRef(roomId), {
           status: 'active',
