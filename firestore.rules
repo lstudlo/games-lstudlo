@@ -1,0 +1,54 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function roomDoc(roomId) {
+      return get(/databases/$(database)/documents/rooms/$(roomId));
+    }
+
+    function isParticipant(roomId) {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/rooms/$(roomId)/players/A) &&
+        get(/databases/$(database)/documents/rooms/$(roomId)/players/A).data.uid == request.auth.uid ||
+        exists(/databases/$(database)/documents/rooms/$(roomId)/players/B) &&
+        get(/databases/$(database)/documents/rooms/$(roomId)/players/B).data.uid == request.auth.uid
+      );
+    }
+
+    function roomIsLobby(roomId) {
+      return exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+        roomDoc(roomId).data.status == 'lobby';
+    }
+
+    match /rooms/{roomId} {
+      allow create: if isSignedIn() && request.resource.data.createdByUid == request.auth.uid;
+      allow read: if isParticipant(roomId);
+      allow update: if isParticipant(roomId);
+      allow delete: if false;
+
+      match /players/{seat} {
+        allow read: if isParticipant(roomId);
+        allow create, update: if isSignedIn() &&
+          seat in ['A', 'B'] &&
+          request.resource.data.uid == request.auth.uid;
+        allow delete: if false;
+      }
+
+      match /secrets/{seat} {
+        allow read, write: if isSignedIn() && seat in ['A', 'B'] &&
+          isParticipant(roomId) &&
+          exists(/databases/$(database)/documents/rooms/$(roomId)/players/$(seat)) &&
+          get(/databases/$(database)/documents/rooms/$(roomId)/players/$(seat)).data.uid == request.auth.uid;
+      }
+
+      match /moves/{moveId} {
+        allow read: if isParticipant(roomId);
+        allow create, update: if isParticipant(roomId);
+        allow delete: if false;
+      }
+    }
+  }
+}

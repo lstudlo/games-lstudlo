@@ -1,73 +1,43 @@
-# React + TypeScript + Vite
+# games-lstudlo
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A side-project collection of lightweight web games built with React + web technologies.
 
-Currently, two official plugins are available:
+## Current Scope
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+- Landing page for the game catalog
+- `1A2B` (Bulls and Cows) as the first game
+- Solo mode (`vs computer`)
+- Multiplayer rooms (`vs player`) via shareable URL
 
-## React Compiler
+## Tech Stack
 
-The React Compiler is currently not compatible with SWC. See [this issue](https://github.com/vitejs/vite-plugin-react/issues/428) for tracking the progress.
+- Vite + React + TypeScript
+- TanStack Router (file-based routes)
+- Tailwind CSS + shadcn/ui
+- Firebase Auth + Firestore (for multiplayer)
 
-## Expanding the ESLint configuration
+## Firebase Setup (Phase 3 Scaffold)
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+1. Create a Firebase project in the Firebase console.
+2. Add a Web app and copy its config values.
+3. Enable Authentication providers:
+   - Anonymous
+   - Google
+4. Create a Firestore database (production or test mode, then apply rules).
+5. Copy `.env.example` to `.env.local` and fill in `VITE_FIREBASE_*` values.
+6. (Optional) Use local emulators by setting `VITE_FIREBASE_USE_EMULATORS=true`.
+7. Deploy rules/indexes when ready:
+   - `firebase deploy --only firestore:rules,firestore:indexes`
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
+## Development
 
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+pnpm install
+pnpm dev
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+## Build
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+pnpm build
 ```
